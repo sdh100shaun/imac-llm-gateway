@@ -2,10 +2,8 @@ services:
   redis:
     image: redis:7-alpine
     container_name: litellm-redis
-    ports:
-      - "6379:6379"
-    volumes:
-      - redis_data:/data
+    # No host port: only LiteLLM (on llm-net) needs Redis, and publishing
+    # 6379 would expose an unauthenticated Redis to the LAN.
     # Cache-optimised: LRU eviction, 512 MB cap, no disk persistence
     command: >
       redis-server
@@ -27,13 +25,14 @@ services:
     image: ghcr.io/berriai/litellm:main-stable
     container_name: litellm-gateway
     ports:
+      # Reachable from other machines on the LAN; change to
+      # "127.0.0.1:4000:4000" to keep the gateway local to the iMac.
       - "4000:4000"
     volumes:
       - ./config.yaml:/app/config.yaml:ro
     env_file:
       - .env
     environment:
-      # Explicit Redis coords so LiteLLM SDK can also pick them up
       - REDIS_HOST=redis
       - REDIS_PORT=6379
     command: ["--config", "/app/config.yaml", "--port", "4000"]
@@ -43,7 +42,9 @@ services:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:4000/health"]
+      # /health/liveliness needs no auth and makes no model calls
+      # (/health would 401, and with a key it calls every model incl. Anthropic).
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:4000/health/liveliness', timeout=4)"]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -55,7 +56,3 @@ services:
 networks:
   llm-net:
     driver: bridge
-
-volumes:
-  redis_data:
-    driver: local

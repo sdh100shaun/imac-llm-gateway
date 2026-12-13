@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # setup.sh — One-shot setup for LiteLLM gateway on iMac
-# Installs Ollama (native), pulls qwen2.5-coder:7b, and starts LiteLLM via Docker Compose.
+# Installs Ollama (native), pulls qwen2.5-coder:7b, and starts LiteLLM + Redis via Docker Compose.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -46,7 +46,7 @@ fi
 ###############################################################################
 # 3. Start Ollama
 ###############################################################################
-if pgrep -x ollama &>/dev/null; then
+if curl -sf http://localhost:11434 &>/dev/null; then
   success "Ollama is already running."
 else
   info "Starting Ollama..."
@@ -61,12 +61,12 @@ else
 fi
 
 ###############################################################################
-# 4. Pull Qwen coding model (~8 GB, may take a while)
+# 4. Pull Qwen coding model (~4.7 GB, may take a while)
 ###############################################################################
-if ollama list 2>/dev/null | grep -q "qwen2.5-coder7b"; then
+if ollama list 2>/dev/null | awk 'NR>1 {print $1}' | grep -qxF "$QWEN_MODEL"; then
   success "Model '$QWEN_MODEL' already present."
 else
-  info "Pulling '$QWEN_MODEL' — this may take several minutes (~8 GB)..."
+  info "Pulling '$QWEN_MODEL' — this may take several minutes (~4.7 GB)..."
   ollama pull "$QWEN_MODEL"
   success "Model '$QWEN_MODEL' downloaded."
 fi
@@ -107,113 +107,12 @@ if grep -q "^LITELLM_MASTER_KEY=sk-dvsa-local-master-key" "$ENV_FILE"; then
 fi
 
 ###############################################################################
-# 6. Write config.yaml (if not already present)
+# 6. Check the committed config files are present
 ###############################################################################
-CONFIG_FILE="$SCRIPT_DIR/config.yaml"
-if [[ -f "$CONFIG_FILE" ]]; then
-  success "config.yaml already present."
-else
-  info "Writing config.yaml..."
-  cat > "$CONFIG_FILE" <<'YAML'
-model_list:
-  - model_name: "qwen-coder"
-    litellm_params:
-      model: "ollama_chat/qwen2.5-coder:14b"
-      api_base: "http://host.docker.internal:11434"
-      keep_alive: "10m"
-      stream: true
-      temperature: 0.1
-      max_tokens: 4096
-      top_p: 0.9
-      request_timeout: 300
-
-  - model_name: "claude-fallback"
-    litellm_params:
-      model: "claude-3-5-sonnet-20241022"
-      api_key: "os.environ/ANTHROPIC_API_KEY"
-      max_tokens: 4096
-
-litellm_settings:
-  fallbacks:
-    - {"qwen-coder": ["claude-fallback"]}
-  num_retries: 3
-  request_timeout: 300
-  drop_params: true
-  cache:
-    type: "redis"
-    host: "localhost"
-    port: 6379
-    ttl: 3600
-  success_callback: ["cache"]
-  failure_callback: ["langfuse"]
-  set_verbose: false
-
-general_settings:
-  master_key: "os.environ/LITELLM_MASTER_KEY"
-  port: 4000
-  host: "0.0.0.0"
-  database_url: "sqlite:///app/litellm.db"
-  store_model_in_db: true
-  max_budget: 100
-  budget_duration: "30d"
-YAML
-  success "config.yaml written."
-fi
-
-###############################################################################
-# 7. Write docker-compose.yml (if not already present)
-###############################################################################
-COMPOSE_FILE="$SCRIPT_DIR/docker-compose.yml"
-if [[ -f "$COMPOSE_FILE" ]]; then
-  success "docker-compose.yml already present."
-else
-  info "Writing docker-compose.yml..."
-  cat > "$COMPOSE_FILE" <<'YAML'
-services:
-  redis:
-    image: redis:7-alpine
-    container_name: litellm-redis
-    ports:
-      - "6379:6379"
-    volumes:
-      - redis_data:/data
-    command: redis-server --appendonly yes
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 15s
-      timeout: 3s
-      retries: 5
-    restart: unless-stopped
-
-  litellm:
-    image: ghcr.io/berriai/litellm:main-latest
-    container_name: litellm-gateway
-    ports:
-      - "4000:4000"
-    volumes:
-      - ./config.yaml:/app/config.yaml:ro
-    env_file:
-      - .env
-    command: ["--config", "/app/config.yaml", "--port", "4000", "--detailed_debug"]
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    depends_on:
-      redis:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:4000/health"]
-      interval: 15s
-      timeout: 5s
-      retries: 5
-      start_period: 30s
-    restart: unless-stopped
-
-volumes:
-  redis_data:
-    driver: local
-YAML
-  success "docker-compose.yml written."
-fi
+for f in config.yaml docker-compose.yml; do
+  [[ -f "$SCRIPT_DIR/$f" ]] || error "$f is missing — restore it from git (git checkout -- $f)."
+done
+success "config.yaml and docker-compose.yml present."
 
 ###############################################################################
 # 8. Start LiteLLM via Docker Compose
@@ -229,7 +128,7 @@ success "LiteLLM container started."
 ###############################################################################
 info "Waiting for LiteLLM to be healthy (up to 60s)..."
 for i in $(seq 1 20); do
-  if curl -sf "http://localhost:${LITELLM_PORT}/health" &>/dev/null; then
+  if curl -sf "http://localhost:${LITELLM_PORT}/health/liveliness" &>/dev/null; then
     success "LiteLLM is healthy!"
     break
   fi
@@ -249,9 +148,9 @@ echo "======================================================"
 echo "  LLM Gateway Setup Complete"
 echo "======================================================"
 echo "  Gateway URL  : http://localhost:${LITELLM_PORT}"
-echo "  Primary model: qwen2.5-coder:14b (via Ollama)"
-echo "  Fallback     : claude-3-5-sonnet-20241022 (Anthropic)"
-echo "  Redis cache  : enabled on port 6379"
+echo "  Primary model: ${QWEN_MODEL} (via Ollama)"
+echo "  Fallback     : claude-opus-5-5 (Anthropic)"
+echo "  Redis cache  : enabled (internal to the compose network)"
 echo "  Master key   : ${MASTER_KEY}"
 echo ""
 echo "  Test commands:"

@@ -11,12 +11,24 @@ model_list:
       max_tokens: 4096
       top_p: 0.9
       request_timeout: 180
+      # Local inference costs nothing; priced explicitly so spend reports
+      # show only real (Claude) spend.
+      input_cost_per_token: 0
+      output_cost_per_token: 0
 
   - model_name: "claude-fallback"
     litellm_params:
       model: "anthropic/claude-opus-5-5"
       api_key: "os.environ/ANTHROPIC_API_KEY"
       max_tokens: 16000
+      # Current models reject sampling parameters; drop them if a client
+      # sends them, so a fallback from qwen-coder doesn't fail.
+      additional_drop_params: ["temperature", "top_p", "top_k"]
+      # Priced explicitly: the pinned LiteLLM image's built-in price list
+      # predates this model. $4 / $20 per million input / output tokens.
+      input_cost_per_token: 0.000004
+      output_cost_per_token: 0.00002
+      cache_read_input_token_cost: 0.0000002
 
 litellm_settings:
   fallbacks:
@@ -30,8 +42,8 @@ litellm_settings:
   drop_params: true
   set_verbose: false
 
-  # Proxy-wide spend cap. NOTE: LiteLLM only enforces this when a Postgres
-  # DATABASE_URL is configured; without one it is ignored.
+  # Proxy-wide spend cap across all keys (USD), reset every 30 days.
+  # Enforced using the Postgres database in docker-compose.yml.
   max_budget: 100
   budget_duration: "30d"
 
@@ -51,3 +63,6 @@ litellm_settings:
 
 general_settings:
   master_key: "os.environ/LITELLM_MASTER_KEY"
+  database_url: "os.environ/DATABASE_URL"
+  # Spend logs keep cost and token counts only, never prompts or responses.
+  store_prompts_in_spend_logs: false

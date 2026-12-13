@@ -21,8 +21,30 @@ services:
     networks:
       - llm-net
 
+  postgres:
+    image: postgres:16-alpine
+    container_name: litellm-postgres
+    # Stores spend logs, virtual keys and budgets. No host port: only
+    # LiteLLM reaches it, on llm-net.
+    environment:
+      POSTGRES_USER: litellm
+      POSTGRES_DB: litellm
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (setup.sh generates it)}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U litellm -d litellm"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - llm-net
+
   litellm:
-    image: ghcr.io/berriai/litellm:main-stable
+    # Pinned: with a database attached, LiteLLM applies schema migrations on
+    # start-up, so upgrade deliberately (change this tag, then ./start.sh).
+    image: ghcr.io/berriai/litellm:main-v1.83.14-stable
     container_name: litellm-gateway
     ports:
       # Reachable from other machines on the LAN; change to
@@ -35,11 +57,14 @@ services:
     environment:
       - REDIS_HOST=redis
       - REDIS_PORT=6379
+      - DATABASE_URL=postgresql://litellm:${POSTGRES_PASSWORD}@postgres:5432/litellm
     command: ["--config", "/app/config.yaml", "--port", "4000"]
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
       redis:
+        condition: service_healthy
+      postgres:
         condition: service_healthy
     healthcheck:
       # /health/liveliness needs no auth and makes no model calls
@@ -56,3 +81,6 @@ services:
 networks:
   llm-net:
     driver: bridge
+
+volumes:
+  pg_data:

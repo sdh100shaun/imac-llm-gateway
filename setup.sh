@@ -106,6 +106,24 @@ if grep -q "^LITELLM_MASTER_KEY=sk-dvsa-local-master-key" "$ENV_FILE"; then
   success "LITELLM_MASTER_KEY updated in .env."
 fi
 
+# Generate the Postgres password if missing
+if ! grep -q "^POSTGRES_PASSWORD=." "$ENV_FILE"; then
+  PG_PW="$(openssl rand -hex 24)"
+  if grep -q "^POSTGRES_PASSWORD=" "$ENV_FILE"; then
+    sed -i '' "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=${PG_PW}|" "$ENV_FILE"
+  else
+    echo "POSTGRES_PASSWORD=${PG_PW}" >> "$ENV_FILE"
+  fi
+  success "POSTGRES_PASSWORD generated."
+fi
+
+# Replace the placeholder admin UI password
+if grep -q "^UI_PASSWORD=changeme$" "$ENV_FILE"; then
+  UI_PW="$(openssl rand -hex 12)"
+  sed -i '' "s|^UI_PASSWORD=.*|UI_PASSWORD=${UI_PW}|" "$ENV_FILE"
+  success "UI_PASSWORD generated (see .env)."
+fi
+
 ###############################################################################
 # 6. Check the committed config files are present
 ###############################################################################
@@ -126,14 +144,14 @@ success "LiteLLM container started."
 ###############################################################################
 # 9. Health check — wait for LiteLLM to be ready
 ###############################################################################
-info "Waiting for LiteLLM to be healthy (up to 60s)..."
-for i in $(seq 1 20); do
+info "Waiting for LiteLLM to be healthy (up to 120s; first start runs database migrations)..."
+for i in $(seq 1 40); do
   if curl -sf "http://localhost:${LITELLM_PORT}/health/liveliness" &>/dev/null; then
     success "LiteLLM is healthy!"
     break
   fi
   sleep 3
-  if [[ "$i" -eq 20 ]]; then
+  if [[ "$i" -eq 40 ]]; then
     warn "LiteLLM did not respond in time. Check logs with: docker compose logs -f"
   fi
 done
@@ -151,6 +169,7 @@ echo "  Gateway URL  : http://localhost:${LITELLM_PORT}"
 echo "  Primary model: ${QWEN_MODEL} (via Ollama)"
 echo "  Fallback     : claude-opus-5-5 (Anthropic)"
 echo "  Redis cache  : enabled (internal to the compose network)"
+echo "  Spend/budgets: Postgres, admin UI at http://localhost:${LITELLM_PORT}/ui"
 echo "  Master key   : ${MASTER_KEY}"
 echo ""
 echo "  Test commands:"
@@ -165,8 +184,13 @@ echo "    -H \"Content-Type: application/json\" \\"
 echo "    -H \"Authorization: Bearer ${MASTER_KEY}\" \\"
 echo "    -d '{\"model\": \"qwen-coder\", \"messages\": [{\"role\": \"user\", \"content\": \"Write a Python hello world\"}]}'"
 echo ""
+echo "  # Create a key per device (uses the master key):"
+echo "  ./scripts/new-key.sh macbook 50"
+echo ""
 echo "  # Manage:"
 echo "  ./start.sh   — start gateway"
 echo "  ./stop.sh    — stop gateway"
+echo "  ./scripts/spend.sh — spend so far"
+echo "  ./scripts/backup-db.sh — back up spend data"
 echo "  docker compose logs -f — view logs"
 echo "======================================================"

@@ -41,6 +41,20 @@ services:
     networks:
       - llm-net
 
+  ollama-proxy:
+    image: haproxy:3.0-alpine
+    container_name: litellm-ollama-proxy
+    # Health-checks the Ollama machines and fails fast when one is asleep.
+    # No host ports: only LiteLLM uses it, on llm-net.
+    volumes:
+      - ./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    environment:
+      OLLAMA_LARGE_ADDR: ${OLLAMA_LARGE_ADDR:?Set OLLAMA_LARGE_ADDR in .env (host:port of the main Ollama Mac)}
+      OLLAMA_SMALL_ADDR: ${OLLAMA_SMALL_ADDR:?Set OLLAMA_SMALL_ADDR in .env (host:port of the always-on Ollama Mac)}
+    restart: unless-stopped
+    networks:
+      - llm-net
+
   litellm:
     # Pinned: with a database attached, LiteLLM applies schema migrations on
     # start-up, so upgrade deliberately (change this tag, then ./start.sh).
@@ -59,13 +73,13 @@ services:
       - REDIS_PORT=6379
       - DATABASE_URL=postgresql://litellm:${POSTGRES_PASSWORD}@postgres:5432/litellm
     command: ["--config", "/app/config.yaml", "--port", "4000"]
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     depends_on:
       redis:
         condition: service_healthy
       postgres:
         condition: service_healthy
+      ollama-proxy:
+        condition: service_started
     healthcheck:
       # /health/liveliness needs no auth and makes no model calls
       # (/health would 401, and with a key it calls every model incl. Anthropic).

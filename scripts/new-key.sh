@@ -2,13 +2,13 @@
 # new-key.sh — create a virtual key for one client/device, with its own budget.
 #   ./scripts/new-key.sh <alias> <monthly-budget-usd> [models]
 #   ./scripts/new-key.sh macbook 50
-#   ./scripts/new-key.sh devcontainer 10 qwen-coder
+#   ./scripts/new-key.sh devcontainer 10 coder-large,coder-small   # local models only
 # The budget resets every 30 days. A warning threshold (soft budget) is set at 80%.
-# Default models: qwen-coder,claude-fallback
+# Default models: coder-large,coder-small,claude-fallback,qwen-coder (alias)
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
 
-ALIAS="${1:-}"; BUDGET="${2:-}"; MODELS="${3:-qwen-coder,claude-fallback}"
+ALIAS="${1:-}"; BUDGET="${2:-}"; MODELS="${3:-coder-large,coder-small,claude-fallback,qwen-coder}"
 [[ "$ALIAS" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "Usage: $0 <alias> <monthly-budget-usd> [models]  (alias: letters, digits, - or _)" >&2; exit 1; }
 [[ "$BUDGET" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "Budget must be a number of US dollars, e.g. 50" >&2; exit 1; }
 [[ "$MODELS" =~ ^[A-Za-z0-9_.,:-]+$ ]] || { echo "Models must be a comma-separated list of model names" >&2; exit 1; }

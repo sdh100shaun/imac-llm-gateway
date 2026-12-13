@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # setup.sh — One-shot setup for LiteLLM gateway on iMac
-# Installs Ollama (native), pulls qwen2.5-coder:7b, and starts LiteLLM + Redis via Docker Compose.
+# Sets up .env and starts the gateway (LiteLLM, Redis, Postgres, ollama-proxy) via Docker Compose.
+# The models themselves run on other Macs: set those up with scripts/setup-ollama-node.sh.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-QWEN_MODEL="qwen2.5-coder:7b"
 LITELLM_PORT=4000
 
 ###############################################################################
@@ -26,53 +26,13 @@ info "Checking prerequisites..."
 
 [[ "$(uname)" == "Darwin" ]] || error "This script is designed for macOS."
 
-require_cmd brew  "Install Homebrew from https://brew.sh first."
 require_cmd docker "Install Docker Desktop from https://www.docker.com/products/docker-desktop/ first."
 
 docker info &>/dev/null || error "Docker Desktop is not running. Please start it and re-run this script."
 success "Prerequisites OK."
 
 ###############################################################################
-# 2. Install Ollama
-###############################################################################
-if command -v ollama &>/dev/null; then
-  success "Ollama already installed ($(ollama --version 2>/dev/null | head -1))."
-else
-  info "Installing Ollama via Homebrew..."
-  brew install ollama
-  success "Ollama installed."
-fi
-
-###############################################################################
-# 3. Start Ollama
-###############################################################################
-if curl -sf http://localhost:11434 &>/dev/null; then
-  success "Ollama is already running."
-else
-  info "Starting Ollama..."
-  brew services start ollama 2>/dev/null || (ollama serve &>/dev/null & sleep 3)
-  # Give it a moment to bind to port 11434
-  sleep 3
-  if ! curl -sf http://localhost:11434 &>/dev/null; then
-    warn "Ollama may not have started yet — continuing anyway."
-  else
-    success "Ollama is running at http://localhost:11434."
-  fi
-fi
-
-###############################################################################
-# 4. Pull Qwen coding model (~4.7 GB, may take a while)
-###############################################################################
-if ollama list 2>/dev/null | awk 'NR>1 {print $1}' | grep -qxF "$QWEN_MODEL"; then
-  success "Model '$QWEN_MODEL' already present."
-else
-  info "Pulling '$QWEN_MODEL' — this may take several minutes (~4.7 GB)..."
-  ollama pull "$QWEN_MODEL"
-  success "Model '$QWEN_MODEL' downloaded."
-fi
-
-###############################################################################
-# 5. Set up .env
+# 2. Set up .env
 ###############################################################################
 ENV_FILE="$SCRIPT_DIR/.env"
 ENV_EXAMPLE="$SCRIPT_DIR/.env.example"
@@ -106,6 +66,23 @@ if grep -q "^LITELLM_MASTER_KEY=sk-dvsa-local-master-key" "$ENV_FILE"; then
   success "LITELLM_MASTER_KEY updated in .env."
 fi
 
+# Addresses of the Macs that run the models (host:port, e.g. 192.168.1.20:11434)
+ask_addr() {
+  local var="$1" what="$2" value
+  if ! grep -q "^${var}=." "$ENV_FILE"; then
+    read -rp "Address of the ${what} Ollama Mac (host:port, e.g. 192.168.1.20:11434): " value
+    [[ "$value" =~ ^[A-Za-z0-9.-]+:[0-9]+$ ]] || error "Expected host:port, got '${value}'."
+    if grep -q "^${var}=" "$ENV_FILE"; then
+      sed -i '' "s|^${var}=.*|${var}=${value}|" "$ENV_FILE"
+    else
+      echo "${var}=${value}" >> "$ENV_FILE"
+    fi
+    success "${var} set."
+  fi
+}
+ask_addr OLLAMA_LARGE_ADDR "main (coder-large)"
+ask_addr OLLAMA_SMALL_ADDR "always-on (coder-small)"
+
 # Generate the Postgres password if missing
 if ! grep -q "^POSTGRES_PASSWORD=." "$ENV_FILE"; then
   PG_PW="$(openssl rand -hex 24)"
@@ -125,15 +102,15 @@ if grep -q "^UI_PASSWORD=changeme$" "$ENV_FILE"; then
 fi
 
 ###############################################################################
-# 6. Check the committed config files are present
+# 3. Check the committed config files are present
 ###############################################################################
-for f in config.yaml docker-compose.yml; do
+for f in config.yaml docker-compose.yml haproxy.cfg; do
   [[ -f "$SCRIPT_DIR/$f" ]] || error "$f is missing — restore it from git (git checkout -- $f)."
 done
-success "config.yaml and docker-compose.yml present."
+success "config.yaml, docker-compose.yml and haproxy.cfg present."
 
 ###############################################################################
-# 8. Start LiteLLM via Docker Compose
+# 4. Start the gateway via Docker Compose
 ###############################################################################
 info "Starting LiteLLM container..."
 cd "$SCRIPT_DIR"
@@ -142,7 +119,7 @@ docker compose up -d
 success "LiteLLM container started."
 
 ###############################################################################
-# 9. Health check — wait for LiteLLM to be ready
+# 5. Health check — wait for LiteLLM to be ready
 ###############################################################################
 info "Waiting for LiteLLM to be healthy (up to 120s; first start runs database migrations)..."
 for i in $(seq 1 40); do
@@ -157,7 +134,7 @@ for i in $(seq 1 40); do
 done
 
 ###############################################################################
-# 10. Print summary
+# 6. Print summary
 ###############################################################################
 MASTER_KEY=$(grep "^LITELLM_MASTER_KEY=" "$ENV_FILE" | cut -d= -f2-)
 
@@ -166,8 +143,8 @@ echo "======================================================"
 echo "  LLM Gateway Setup Complete"
 echo "======================================================"
 echo "  Gateway URL  : http://localhost:${LITELLM_PORT}"
-echo "  Primary model: ${QWEN_MODEL} (via Ollama)"
-echo "  Fallback     : claude-opus-5-5 (Anthropic)"
+echo "  Models       : coder-large -> coder-small -> claude-fallback (claude-opus-5-5)"
+echo "  Ollama Macs  : $(grep "^OLLAMA_LARGE_ADDR=" "$ENV_FILE" | cut -d= -f2-) (large), $(grep "^OLLAMA_SMALL_ADDR=" "$ENV_FILE" | cut -d= -f2-) (small)"
 echo "  Redis cache  : enabled (internal to the compose network)"
 echo "  Spend/budgets: Postgres, admin UI at http://localhost:${LITELLM_PORT}/ui"
 echo "  Master key   : ${MASTER_KEY}"
@@ -178,11 +155,11 @@ echo "  # List models"
 echo "  curl http://localhost:${LITELLM_PORT}/models \\"
 echo "    -H \"Authorization: Bearer ${MASTER_KEY}\""
 echo ""
-echo "  # Chat completion (Qwen primary)"
+echo "  # Chat completion (best available local model, Claude as last resort)"
 echo "  curl -X POST http://localhost:${LITELLM_PORT}/chat/completions \\"
 echo "    -H \"Content-Type: application/json\" \\"
 echo "    -H \"Authorization: Bearer ${MASTER_KEY}\" \\"
-echo "    -d '{\"model\": \"qwen-coder\", \"messages\": [{\"role\": \"user\", \"content\": \"Write a Python hello world\"}]}'"
+echo "    -d '{\"model\": \"coder-large\", \"messages\": [{\"role\": \"user\", \"content\": \"Write a Python hello world\"}]}'"
 echo ""
 echo "  # Create a key per device (uses the master key):"
 echo "  ./scripts/new-key.sh macbook 50"

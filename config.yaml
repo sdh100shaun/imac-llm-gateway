@@ -1,20 +1,46 @@
 model_list:
-  - model_name: "qwen-coder"
+  # Local models run on Apple-silicon Macs on the LAN, not on the gateway host.
+  # LiteLLM reaches them through the ollama-proxy container (haproxy.cfg),
+  # which fails fast when a Mac is asleep. Their addresses are set in .env
+  # (OLLAMA_LARGE_ADDR / OLLAMA_SMALL_ADDR), so they stay out of git.
+
+  # Main local model: the bigger, better coder on the more powerful Mac.
+  - model_name: "coder-large"
     litellm_params:
-      model: "ollama_chat/qwen2.5-coder:7b"
-      api_base: "http://host.docker.internal:11434"
-      keep_alive: "10m"
-      # Ollama defaults to a small context and silently truncates longer
-      # prompts, so context_window_fallbacks would never fire. Set it explicitly.
+      model: "ollama_chat/qwen3-coder:30b"
+      api_base: "http://ollama-proxy:8001"
+      keep_alive: "10m"         # free the memory soon after use
       num_ctx: 16384
       temperature: 0.1
       max_tokens: 4096
       top_p: 0.9
-      request_timeout: 180
+      timeout: 180
+      stream_timeout: 60        # streaming: wait at most this long between chunks
       # Local inference costs nothing; priced explicitly so spend reports
       # show only real (Claude) spend.
       input_cost_per_token: 0
       output_cost_per_token: 0
+    model_info:
+      max_input_tokens: 12288   # num_ctx minus room for the reply
+      max_output_tokens: 4096
+
+  # Always-on small model, used when the main machine is asleep or away.
+  - model_name: "coder-small"
+    litellm_params:
+      model: "ollama_chat/qwen2.5-coder:7b"
+      api_base: "http://ollama-proxy:8002"
+      keep_alive: "30m"
+      num_ctx: 8192
+      temperature: 0.1
+      max_tokens: 2048
+      top_p: 0.9
+      timeout: 180
+      stream_timeout: 60
+      input_cost_per_token: 0
+      output_cost_per_token: 0
+    model_info:
+      max_input_tokens: 6144
+      max_output_tokens: 2048
 
   - model_name: "claude-fallback"
     litellm_params:
@@ -31,13 +57,16 @@ model_list:
       cache_read_input_token_cost: 0.0000002
 
 litellm_settings:
+  # Order of preference: main local model -> small local model -> Claude.
   fallbacks:
-    - {"qwen-coder": ["claude-fallback"]}
+    - {"coder-large": ["coder-small", "claude-fallback"]}
+    - {"coder-small": ["claude-fallback"]}
+  # Prompts too long for a local model's context go straight to a model that
+  # can take them (detected before the call: see enable_pre_call_checks).
   context_window_fallbacks:
-    - {"qwen-coder": ["claude-fallback"]}
-  # Keep retries low: each retry against a slow local model can take minutes
-  # before the Claude fallback is tried.
-  num_retries: 1
+    - {"coder-large": ["claude-fallback"]}
+    - {"coder-small": ["coder-large", "claude-fallback"]}
+  num_retries: 0            # don't retry a machine that's down; fall back instead
   request_timeout: 180
   drop_params: true
   set_verbose: false
@@ -60,6 +89,18 @@ litellm_settings:
       - "completion"
       - "embedding"
       - "aembedding"
+
+router_settings:
+  # Existing clients and keys that ask for "qwen-coder" get the main local model.
+  model_group_alias: {"qwen-coder": "coder-large"}
+  # Check prompt length against max_input_tokens before calling a model.
+  # Ollama silently cuts off over-long prompts instead of returning an error,
+  # so without this the context-window fallbacks would never fire.
+  enable_pre_call_checks: true
+  # After one failure (e.g. ollama-proxy reports the laptop asleep), skip that
+  # model for 60 s and go straight to the next one.
+  allowed_fails: 0
+  cooldown_time: 60
 
 general_settings:
   master_key: "os.environ/LITELLM_MASTER_KEY"

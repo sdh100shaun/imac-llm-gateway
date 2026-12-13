@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# stop.sh — Stop the LiteLLM Docker gateway (Ollama keeps running)
+# stop.sh — Stop the gateway containers. Spend data is kept (Postgres volume).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -7,5 +7,4 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 docker compose down
 
-echo "LiteLLM gateway stopped."
-echo "Ollama is still running. To stop it: brew services stop ollama"
+echo "Gateway stopped. The Ollama Macs keep running."

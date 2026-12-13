@@ -1,19 +1,18 @@
 #!/usr/bin/env bash
-# start.sh — Start Ollama (if not running) and the LiteLLM Docker gateway
+# start.sh — Start the gateway (LiteLLM, Redis, Postgres, ollama-proxy).
+# The models run on the Ollama Macs (scripts/setup-ollama-node.sh); they start
+# on their own at login.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-
-# Start Ollama natively if not already running (uses Apple Metal GPU)
-if ! pgrep -x ollama &>/dev/null; then
-  echo "Starting Ollama..."
-  brew services start ollama 2>/dev/null || (ollama serve &>/dev/null &)
-  sleep 3
-fi
-
-# Start LiteLLM via Docker Compose
 cd "$SCRIPT_DIR"
+
+for var in OLLAMA_LARGE_ADDR OLLAMA_SMALL_ADDR POSTGRES_PASSWORD; do
+  grep -q "^${var}=." .env 2>/dev/null || { echo "[ERROR] ${var} is not set in .env. Run ./setup.sh." >&2; exit 1; }
+done
+
 docker compose up -d
 
-echo "Gateway ready at http://localhost:4000"
+echo "Gateway starting at http://localhost:4000"
 echo "View logs: docker compose logs -f"
+echo "Which Ollama Macs are reachable: docker compose logs ollama-proxy | grep -E 'UP|DOWN'"

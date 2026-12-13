@@ -2,10 +2,8 @@ services:
   redis:
     image: redis:7-alpine
     container_name: litellm-redis
-    ports:
-      - "6379:6379"
-    volumes:
-      - redis_data:/data
+    # No host port: only LiteLLM (on llm-net) needs Redis, and publishing
+    # 6379 would expose an unauthenticated Redis to the LAN.
     # Cache-optimised: LRU eviction, 512 MB cap, no disk persistence
     command: >
       redis-server
@@ -23,27 +21,69 @@ services:
     networks:
       - llm-net
 
+  postgres:
+    image: postgres:16-alpine
+    container_name: litellm-postgres
+    # Stores spend logs, virtual keys and budgets. No host port: only
+    # LiteLLM reaches it, on llm-net.
+    environment:
+      POSTGRES_USER: litellm
+      POSTGRES_DB: litellm
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (setup.sh generates it)}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U litellm -d litellm"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - llm-net
+
+  ollama-proxy:
+    image: haproxy:3.0-alpine
+    container_name: litellm-ollama-proxy
+    # Health-checks the Ollama machines and fails fast when one is asleep.
+    # No host ports: only LiteLLM uses it, on llm-net.
+    volumes:
+      - ./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    environment:
+      OLLAMA_LARGE_ADDR: ${OLLAMA_LARGE_ADDR:?Set OLLAMA_LARGE_ADDR in .env (host:port of the main Ollama Mac)}
+      OLLAMA_SMALL_ADDR: ${OLLAMA_SMALL_ADDR:?Set OLLAMA_SMALL_ADDR in .env (host:port of the always-on Ollama Mac)}
+    restart: unless-stopped
+    networks:
+      - llm-net
+
   litellm:
-    image: ghcr.io/berriai/litellm:main-stable
+    # Pinned: with a database attached, LiteLLM applies schema migrations on
+    # start-up, so upgrade deliberately (change this tag, then ./start.sh).
+    image: ghcr.io/berriai/litellm:main-v1.83.14-stable
     container_name: litellm-gateway
     ports:
+      # Reachable from other machines on the LAN; change to
+      # "127.0.0.1:4000:4000" to keep the gateway local to the iMac.
       - "4000:4000"
     volumes:
       - ./config.yaml:/app/config.yaml:ro
     env_file:
       - .env
     environment:
-      # Explicit Redis coords so LiteLLM SDK can also pick them up
       - REDIS_HOST=redis
       - REDIS_PORT=6379
+      - DATABASE_URL=postgresql://litellm:${POSTGRES_PASSWORD}@postgres:5432/litellm
     command: ["--config", "/app/config.yaml", "--port", "4000"]
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     depends_on:
       redis:
         condition: service_healthy
+      postgres:
+        condition: service_healthy
+      ollama-proxy:
+        condition: service_started
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:4000/health"]
+      # /health/liveliness needs no auth and makes no model calls
+      # (/health would 401, and with a key it calls every model incl. Anthropic).
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:4000/health/liveliness', timeout=4)"]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -57,5 +97,4 @@ networks:
     driver: bridge
 
 volumes:
-  redis_data:
-    driver: local
+  pg_data:
